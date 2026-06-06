@@ -38,17 +38,24 @@ test_cases = [
 
 for i, test in enumerate(test_cases):
     print(f"[测试 {i+1}] 问题: {test['question']}")
-    image = Image.open(requests.get(test["image"], stream=True).raw)
-    
-    start = time.time()
+    image = Image.open(requests.get(test["image"], stream=True).raw).convert("RGB")
+
+    # Preprocess (not included in inference time per paper convention)
     encoding = processor(image, test["question"], return_tensors="pt").to(DEVICE)
+
+    # Warmup (CUDA kernel compilation + cache)
+    with torch.no_grad():
+        _ = model(**encoding)
+
+    # Timed inference (forward only)
+    start = time.time()
     with torch.no_grad():
         outputs = model(**encoding)
-    
+    elapsed = (time.time() - start) * 1000
+
     idx = outputs.logits.argmax(-1).item()
     answer = model.config.id2label[idx]
-    elapsed = (time.time() - start) * 1000
-    
+
     print(f"        答案: {answer}")
-    print(f"        推理时间: {elapsed:.1f} ms (论文声称 ~15ms)")
+    print(f"        推理时间: {elapsed:.1f} ms (forward only; 论文V100 ~15ms)")
     print()

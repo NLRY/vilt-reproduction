@@ -1,15 +1,31 @@
 """
 VQAv2 Small-Scale PoC: 500 train + 200 val, direct COCO URL download.
 Each image ~100KB, total download ~70MB over proxy — takes ~5 min.
+
+Usage:
+  python prepare_vqa_small.py                     # uses default paths
+  python prepare_vqa_small.py --data_dir ./data   # custom data dir
 """
-import json, os, random, requests, time
+import json, os, sys, random, requests, time, argparse
 from collections import Counter
 from PIL import Image
 from io import BytesIO
 from tqdm import tqdm
 
-DATA_DIR = r"C:\Users\NLRY\Desktop\多模态入门\data\vqav2"
-IMAGE_DIR = os.path.join(DATA_DIR, "images")
+# Default paths — override with --data_dir
+_DEFAULT_DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vqav2")
+
+def get_paths():
+    p = argparse.ArgumentParser(description="Prepare VQAv2 small-scale dataset")
+    p.add_argument("--data_dir", type=str, default=_DEFAULT_DATA_DIR, help="Data directory")
+    args = p.parse_args()
+    data_dir = args.data_dir
+    os.makedirs(data_dir, exist_ok=True)
+    image_dir = os.path.join(data_dir, "images")
+    os.makedirs(image_dir, exist_ok=True)
+    return data_dir, image_dir
+
+DATA_DIR, IMAGE_DIR = get_paths()
 TRAIN_Q = os.path.join(DATA_DIR, "v2_OpenEnded_mscoco_train2014_questions.json")
 TRAIN_A = os.path.join(DATA_DIR, "v2_mscoco_train2014_annotations.json")
 VAL_Q = os.path.join(DATA_DIR, "v2_OpenEnded_mscoco_val2014_questions.json")

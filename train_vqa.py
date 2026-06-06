@@ -4,7 +4,7 @@ ViLT VQA Fine-tuning Script
 Fine-tunes ViLT-B/32 on VQAv2 for visual question answering.
 
 Model: dandelin/vilt-b32-mlm (pretrained, not task-finetuned)
-Task: 100-way classification over most common VQAv2 answers
+Task: N-way classification over most common VQAv2 answers (N = len(answer_vocab), typically 100)
 GPU: RTX 3060 6GB (batch_size=8, gradient_accumulation=2 -> effective 16)
 
 Key training details from paper:
@@ -33,21 +33,21 @@ from transformers import (
     ViltProcessor,
     ViltForQuestionAnswering,
     ViltConfig,
-    AdamW,
     get_linear_schedule_with_warmup,
 )
+from torch.optim import AdamW
 import torch.nn.functional as F
-from torch.cuda.amp import GradScaler, autocast
+from torch.amp import GradScaler, autocast
 
 # --- Config ---
 DATA_DIR = r"C:\Users\NLRY\Desktop\多模态入门\data\vqav2"
 IMAGE_DIR = os.path.join(DATA_DIR, "images")
 MODEL_ID = "dandelin/vilt-b32-mlm"  # Pretrained, NOT task-finetuned
-OUTPUT_DIR = r"C:\Users\NLRY\Desktop\多模态入门\output\vqa_finetune"
+OUTPUT_DIR = r"C:\Users\NLRY\Desktop\多模态入门\output\vqa_full"
 
 def parse_args():
     p = argparse.ArgumentParser()
-    p.add_argument("--epochs", type=int, default=5)
+    p.add_argument("--epochs", type=int, default=10)
     p.add_argument("--batch_size", type=int, default=8)
     p.add_argument("--grad_accum", type=int, default=2, help="Gradient accumulation steps")
     p.add_argument("--lr", type=float, default=1e-4)
@@ -55,6 +55,10 @@ def parse_args():
     p.add_argument("--warmup_ratio", type=float, default=0.1)
     p.add_argument("--no_randaugment", action="store_true", help="Disable RandAugment (for ablation)")
     p.add_argument("--dry_run", action="store_true", help="Quick test with 200 samples")
+    p.add_argument("--num_workers", type=int, default=2, help="DataLoader workers")
+    p.add_argument("--data_dir", type=str, default=None, help="Override DATA_DIR")
+    p.add_argument("--image_dir", type=str, default=None, help="Override IMAGE_DIR")
+    p.add_argument("--output_dir", type=str, default=None, help="Override OUTPUT_DIR")
     p.add_argument("--resume", type=str, default=None, help="Resume from checkpoint")
     return p.parse_args()
 
@@ -77,9 +81,11 @@ class VQADataset(Dataset):
       - Text: tokenize with bert-base-uncased, max 40 tokens
     """
 
-    def __init__(self, jsonl_path, processor, ans2id, max_samples=None):
+    def __init__(self, jsonl_path, processor, ans2id, image_dir, max_samples=None, use_randaugment=True):
         self.processor = processor
         self.ans2id = ans2id
+        self.image_dir = image_dir
+        self.use_randaugment = use_randaugment
         self.samples = []
 
         with open(jsonl_path, "r", encoding="utf-8") as f:
@@ -101,7 +107,7 @@ class VQADataset(Dataset):
         img_id = item["image_id"]
         img_path = None
         for split in ["train", "val"]:
-            candidate = os.path.join(IMAGE_DIR, f"COCO_{split}2014_{img_id:012d}.jpg")
+            candidate = os.path.join(self.image_dir, f"COCO_{split}2014_{img_id:012d}.jpg")
             if os.path.exists(candidate):
                 img_path = candidate
                 break
@@ -111,6 +117,10 @@ class VQADataset(Dataset):
             raise FileNotFoundError(f"Image not found for ID {img_id}")
 
         image = Image.open(img_path).convert("RGB")
+
+        # RandAugment (applied before ViltProcessor per paper)
+        if self.use_randaugment:
+            image = apply_randaugment(image, N=2, M=9)
 
         # Process image + text
         encoding = self.processor(
@@ -164,6 +174,7 @@ def apply_randaugment(image, N=2, M=9):
         ("Sharpness", lambda img, m: ImageEnhance.Sharpness(img).enhance(0.1 + m * 0.18)),
     ]
 
+    img = image
     for _ in range(N):
         op_name, op_fn = random.choice(ops)
         # M controls intensity, randomly sample magnitude
@@ -194,7 +205,7 @@ def train_epoch(model, dataloader, optimizer, scheduler, scaler, device, args):
         batch = {k: v.to(device) for k, v in batch.items()}
 
         # Mixed precision forward pass
-        with autocast():
+        with autocast('cuda'):
             outputs = model(**batch)
             loss = outputs.loss / args.grad_accum
 
@@ -250,12 +261,17 @@ def main():
     print(f"Device: {device}")
     print(f"Config: {vars(args)}")
 
+    # Allow CLI override of paths
+    data_dir = args.data_dir or DATA_DIR
+    image_dir = args.image_dir or os.path.join(data_dir, "images")
+    output_dir = args.output_dir or OUTPUT_DIR
+
     # --- Load processor and model ---
     print(f"\nLoading ViLT processor and model from {MODEL_ID}...")
     processor = ViltProcessor.from_pretrained(MODEL_ID)
 
     # Create config for VQA task (N answer classes from vocab)
-    vocab = load_answer_vocab()
+    vocab = load_answer_vocab(data_dir)
     num_labels = len(vocab["ans2id"])
     config = ViltConfig.from_pretrained(MODEL_ID)
     config.num_labels = num_labels
@@ -274,27 +290,29 @@ def main():
     print(f"  Parameters: {total_params/1e6:.1f}M total, {trainable/1e6:.1f}M trainable")
 
     # --- Load data ---
-    ans2id = load_answer_vocab()["ans2id"]
+    ans2id = load_answer_vocab(data_dir)["ans2id"]
 
     max_train = 200 if args.dry_run else None
     max_val = 100 if args.dry_run else None
 
     train_dataset = VQADataset(
-        os.path.join(DATA_DIR, "train_subset.jsonl"),
-        processor, ans2id, max_samples=max_train
+        os.path.join(data_dir, "train_subset.jsonl"),
+        processor, ans2id, image_dir, max_samples=max_train,
+        use_randaugment=not args.no_randaugment
     )
     val_dataset = VQADataset(
-        os.path.join(DATA_DIR, "val_subset.jsonl"),
-        processor, ans2id, max_samples=max_val
+        os.path.join(data_dir, "val_subset.jsonl"),
+        processor, ans2id, image_dir, max_samples=max_val,
+        use_randaugment=False  # No augmentation for validation
     )
 
     train_loader = DataLoader(
         train_dataset, batch_size=args.batch_size, shuffle=True,
-        num_workers=0, pin_memory=True, collate_fn=collate_fn
+        num_workers=args.num_workers, pin_memory=True, collate_fn=collate_fn
     )
     val_loader = DataLoader(
         val_dataset, batch_size=args.batch_size, shuffle=False,
-        num_workers=0, pin_memory=True, collate_fn=collate_fn
+        num_workers=args.num_workers, pin_memory=True, collate_fn=collate_fn
     )
 
     print(f"  Train: {len(train_dataset)} samples, {len(train_loader)} batches")
@@ -308,12 +326,12 @@ def main():
     scheduler = get_linear_schedule_with_warmup(
         optimizer, num_warmup_steps=warmup_steps, num_training_steps=total_steps
     )
-    scaler = GradScaler()
+    scaler = GradScaler('cuda')
 
     print(f"  Total steps: {total_steps}, warmup: {warmup_steps}")
 
     # --- Training Loop ---
-    os.makedirs(OUTPUT_DIR, exist_ok=True)
+    os.makedirs(output_dir, exist_ok=True)
     history = {"train_loss": [], "train_acc": [], "val_loss": [], "val_acc": []}
 
     best_val_acc = 0
@@ -339,8 +357,8 @@ def main():
         if val_acc > best_val_acc:
             best_val_acc = val_acc
             # Save with HuggingFace format
-            model.save_pretrained(os.path.join(OUTPUT_DIR, "best_model"))
-            processor.save_pretrained(os.path.join(OUTPUT_DIR, "best_model"))
+            model.save_pretrained(os.path.join(output_dir, "best_model"))
+            processor.save_pretrained(os.path.join(output_dir, "best_model"))
             print(f"  [Saved] Best model (val_acc={best_val_acc:.4f})")
 
         # Save checkpoint every epoch
@@ -351,16 +369,16 @@ def main():
             "scheduler_state_dict": scheduler.state_dict(),
             "history": history,
             "args": vars(args),
-        }, os.path.join(OUTPUT_DIR, f"checkpoint_epoch{epoch+1}.pt"))
+        }, os.path.join(output_dir, f"checkpoint_epoch{epoch+1}.pt"))
 
     # --- Save final results ---
-    with open(os.path.join(OUTPUT_DIR, "training_history.json"), "w") as f:
+    with open(os.path.join(output_dir, "training_history.json"), "w") as f:
         json.dump(history, f, indent=2)
 
     print(f"\n{'='*50}")
     print(f"Training complete!")
     print(f"  Best val accuracy: {best_val_acc:.4f}")
-    print(f"  Model saved to: {OUTPUT_DIR}")
+    print(f"  Model saved to: {output_dir}")
     print(f"{'='*50}")
 
 
@@ -368,8 +386,8 @@ def main():
 # Helpers
 # ====================================================================
 
-def load_answer_vocab():
-    with open(os.path.join(DATA_DIR, "answer_vocab.json"), "r", encoding="utf-8") as f:
+def load_answer_vocab(data_dir=DATA_DIR):
+    with open(os.path.join(data_dir, "answer_vocab.json"), "r", encoding="utf-8") as f:
         return json.load(f)
 
 

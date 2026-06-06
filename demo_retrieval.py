@@ -42,7 +42,7 @@ test_cases = [
 
 for i, test in enumerate(test_cases):
     print(f"[测试 {i+1}] 图片: {test['image'][-30:]}")
-    image = Image.open(requests.get(test["image"], stream=True).raw)
+    image = Image.open(requests.get(test["image"], stream=True).raw).convert("RGB")
 
     # 计算每个文本与图像的相似度
     scores = []

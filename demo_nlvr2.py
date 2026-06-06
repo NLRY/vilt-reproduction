@@ -84,8 +84,8 @@ def nlvr2_predict(image1: Image.Image,
            the Transformer encoder (12 layers, Pre-LN)
         3. The [CLS] tokens from both image streams are pooled separately
         4. The NLVR2 head concatenates:
-           [pool1; pool2; pool1 * pool2; |pool1 - pool2|]
-           -> Linear -> tanh -> Linear -> 2-class logits
+           [pool1; pool2]  (1536 dims = 2 × 768)
+           -> Linear(1536->1536) -> LayerNorm -> GELU -> Linear(1536->2)
     """
 
     if verbose:
@@ -146,8 +146,8 @@ def nlvr2_predict(image1: Image.Image,
         print(f"  +------------------------------------+")
         print(f"  | Prediction: {prediction:<23} |")
         print(f"  | Confidence: {confidence:.4f}                  |")
-        print(f"  | True  score: {probs[1].item():+.4f}                |")
-        print(f"  | False score: {probs[0].item():+.4f}                |")
+        for idx, label in sorted(model.config.id2label.items()):
+            print(f"  | {label:<5} score: {probs[idx].item():+.4f}                |")
         print(f"  | Inference:  {elapsed:.1f} ms              |")
         print(f"  +------------------------------------+")
 
@@ -273,8 +273,9 @@ print("""
                           v
   +---------------------------------------------------+
   |              NLVR2 "Pair" Head                     |
-  |  concat[pool1; pool2; pool1*pool2; |pool1-pool2|] |
-  |  -> Linear(3072->768) -> tanh -> Linear(768->2)   |
+  |  concat[pool1; pool2]  (1536 = 2 × 768)            |
+  |  -> Linear(1536->1536) -> LayerNorm -> GELU         |
+  |  -> Linear(1536->2)                                 |
   |  -> {True, False}                                 |
   +---------------------------------------------------+
 """)

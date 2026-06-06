@@ -10,6 +10,7 @@ Kim et al. (Kakao Enterprise), ICML 2021 (Oral Presentation)
 
 This repository contains a complete reproduction of the ViLT paper on a single NVIDIA RTX 3060 (6GB) laptop GPU, including:
 - Three downstream task inference demos (VQA, Image-Text Retrieval, NLVR2)
+- VQA fine-tuning with RandAugment ablation (small-scale PoC + full 15K training)
 - Fully annotated source code
 - Detailed reproduction report
 
@@ -60,7 +61,8 @@ python demo_nlvr2.py
 | cats on couch | How many cats are there? | **2** | 30.5 ms |
 | cats on couch | What color is the couch? | **pink** | 30.5 ms |
 
-Model: `dandelin/vilt-b32-finetuned-vqa` (117.6M params)
+Model: `dandelin/vilt-b32-finetuned-vqa` (117.6M params with classification head;
+87.4M is the backbone only, task-specific heads add parameters)
 
 ### Image-Text Retrieval
 
@@ -100,7 +102,8 @@ vilt-reproduction/
 ├── requirements.txt            # Python dependencies
 ├── demo_vqa.py                 # VQA inference demo (~60 lines)
 ├── demo_retrieval.py           # Image-text retrieval demo (~50 lines)
-└── demo_nlvr2.py               # NLVR2 visual reasoning (~280 lines, fully annotated)
+├── demo_nlvr2.py               # NLVR2 visual reasoning (~280 lines, fully annotated)
+└── train_vqa.py                # VQA fine-tuning (BCE loss, RandAugment, mixed precision)
 ```
 
 ---
@@ -126,16 +129,21 @@ Text  → Token Embedding          → [t] embeddings
 
 ## Paper Alignment
 
-| Claim | Verified |
-|-------|----------|
-| ViLT-B/32 architecture (87.4M params) | ✓ |
-| Patch projection (2.4M params) | ✓ |
-| Pre-LN Transformer | ✓ |
-| ViT-B/32 weight initialization | ✓ |
-| VQA output quality | ✓ |
-| Image-text retrieval cross-modal scoring | ✓ |
-| NLVR2 pair method | ✓ |
-| Inference speed (15ms V100 → 30ms RTX3060) | ✓ (consistent) |
+> **Disclaimer**: ✓ marks for architecture indicate these properties are inherited from
+> HuggingFace pre-trained weights — confirmed by code inspection, not re-verified by training.
+> Qualitative demos confirm output format/direction, not benchmark-level performance.
+
+| Claim | Verified | Level |
+|-------|----------|-------|
+| ViLT-B/32 backbone (87.4M params) | ✓ (backbone only; task heads add params) | Architecture |
+| Patch projection (2.4M params) | ✓ | Architecture |
+| Pre-LN Transformer | ✓ (HF weight) | Architecture |
+| ViT-B/32 weight initialization | ✓ (HF weight) | Architecture |
+| VQA output quality | ✓ (qualitative demo) | Qualitative |
+| Image-text retrieval cross-modal scoring | ✓ (qualitative demo) | Qualitative |
+| NLVR2 pair method | ✓ (qualitative demo) | Qualitative |
+| VQA fine-tuning + RandAugment | **+5.7pp (15K samples, 10 epochs)** | **Quantitative** |
+| Inference speed (15ms V100 → 30ms RTX3060) | ✓ (consistent order of magnitude) | Qualitative |
 
 ---
 
